@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUMMIT · Tests</title>
+<style>
+body{background:#000;color:#fff;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;margin:0;padding:14px}
+h1{font-size:22px;margin:0 0 4px;color:#ff2e97}
+.sum{font-weight:800;margin:8px 0 12px;font-size:16px}
+.t{border:1px solid #2d2142;border-radius:10px;padding:8px 10px;margin:6px 0;background:#0a0a10}
+.t b{display:inline-block;min-width:44px}
+.pass b{color:#00e5ff}.fail b{color:#ff5a6e}
+.d{color:#a9a2c0;font-size:12.5px;word-break:break-word}
+</style>
+<script>
+/* Throwaway storage key: tests never read or write your real data ('summit.v1'). */
+window.SUMMIT_KEY='summit.test';
+try{Object.keys(localStorage).filter(k=>k.indexOf('summit.test')===0).forEach(k=>localStorage.removeItem(k))}catch(e){}
+</script>
+<script src="plan.js"></script>
+<script src="core.js"></script>
+<script src="sessions.js"></script>
+<script src="engine.js"></script>
+<script src="runs.js"></script>
+<script src="scores.js"></script>
+</head>
+<body>
+<h1>SUMMIT · Tests</h1>
+<div class="d">Runs the app logic (plan.js, core.js, sessions.js, engine.js, runs.js, scores.js) with the storage key "summit.test". Your data is not touched.</div>
+<div class="sum" id="sum">Running…</div>
+<div id="out"></div>
+<script>
+"use strict";
+const R=[];
+function t(name,fn){try{const d=fn();R.push({ok:d!==false,name,d:typeof d==='string'?d:''})}catch(e){R.push({ok:false,name,d:String(e&&e.stack||e)})}}
+const eq=(a,b,m)=>{if(JSON.stringify(a)!==JSON.stringify(b))throw new Error((m||'')+' expected '+JSON.stringify(b)+' got '+JSON.stringify(a));return true};
+
+/* every day of every plan (with and without Jump High) builds, and lengths make sense */
+for(const p of PROGRAM_ORDER)for(const j of (PROGRAMS[p].jump?[false,true]:[false])){
+  t(`${PROGRAMS[p].name}${j?' + Jump High':''}: every day builds`,()=>{
+    state=defaults();startProgram({program:p,jump:j,startDate:'2027-01-04'});state.extra=4;rebuildPlan();
+    let n=0;
+    for(let wi=0;wi<WEEKS;wi++)for(let di=0;di<7;di++){
+      const e=entry(keyAt(wi,di)),k=TYPES[e.type].kind;
+      if(k==='lift'){const it=buildLift(e);if(!it.length)throw new Error('empty '+e.key);it.filter(x=>!x.check).forEach(x=>suggest(x,e))}
+      if(k==='run')buildRun(e);
+      const P=planMins(e);
+      durOptions(e).forEach(o=>{if(o.v==='full')return;const m=sessMins(Object.assign({},e,{log:{dur:o.v}}));if(m>o.m+2)throw new Error(`${e.key} ${e.type}: ${o.m}-min option estimates ${m}`)});
+      if(durOptions(e).length>1&&durOptions(e)[1].m!==P-10)throw new Error('first short option is not P-10');
+      n++;
+    }
+    return `${WEEKS} weeks, ${n} days`;
+  });
+}
+t('Strength sessions are 60 min or less (runs and HYROX circuits may run longer)',()=>{
+  const over=[];
+  for(const p of PROGRAM_ORDER)for(const j of (PROGRAMS[p].jump?[false,true]:[false])){
+    state=defaults();startProgram({program:p,jump:j,startDate:'2027-01-04'});state.extra=4;rebuildPlan();
+    for(let wi=0;wi<WEEKS;wi++)for(let di=0;di<7;di++){const e=entry(keyAt(wi,di));if(TYPES[e.type].kind!=='lift'||e.type==='HYROX')continue;const m=planMins(e);if(m>60)over.push(`${p}${j?'+J':''} W${CAL[wi].n} ${e.type} ${m}`)}
+  }
+  if(over.length)throw new Error(over.join('; '));
+});
+t('Run Fast levels change volume',()=>{
+  state=defaults();startProgram({program:'run',startDate:'2027-01-04',runLevel:'new'});const a=CAL[9].days[5].min;
+  state.settings.runLevel='exp';rebuildPlan();const b=CAL[9].days[5].min;
+  if(!(Number(a)<85&&Number(b)>85))throw new Error(a+' / '+b);return `Week 10 long run: newer ${a} min, experienced ${b} min`;
+});
+t('Switching plans carries starting weights',()=>{
+  state=defaults();startProgram({program:'hybrid',startDate:'2027-01-04'});
+  const k=keyAt(1,0);state.logs[k]={status:'done',ex:{squat:{sets:[{w:'200',r:'5',d:true,rpe:'8'}]}}};
+  const r=startProgram({program:'lift',startDate:'2027-02-01'});if(r.err)throw new Error(r.err);
+  const e=entry(keyAt(0,0)),it=buildLift(e).find(x=>x.id==='squat'),s=suggest(it,e);
+  if(!s||!(s.sets[0].w>150))throw new Error('no carried squat target');
+  if(state.history.length!==1||!state.logs[k])throw new Error('history not kept');
+  return s.why;
+});
+t('Every exercise has approved alternates (except the jump test)',()=>{
+  const miss=[];
+  for(const p of PROGRAM_ORDER)for(const j of (PROGRAMS[p].jump?[false,true]:[false])){
+    state=defaults();startProgram({program:p,jump:j,startDate:'2027-01-04'});
+    for(let wi=0;wi<WEEKS;wi++)for(let di=0;di<7;di++){const e=entry(keyAt(wi,di));if(TYPES[e.type].kind!=='lift')continue;
+      buildLift(e,{noAlt:true}).forEach(x=>{if(!x.check&&x.id!=='vj_test'&&!(ALTS[x.id]||[]).length&&!miss.includes(x.id))miss.push(x.id)})}
+  }
+  if(miss.length)throw new Error(miss.join(', '));
+});
+t('A preferred alternate becomes the prescribed exercise and still progresses the main lift',()=>{
+  state=defaults();startProgram({program:'hybrid',startDate:'2027-01-04'});state.settings.altPref={bench:'dbbench'};
+  const e1=entry(keyAt(0,2));let it=buildLift(e1).find(x=>x.id.startsWith('bench'));eq(it.id,'bench__dbbench');
+  state.logs[e1.key]={status:'done',alt:{bench:'dbbench'},ex:{bench__dbbench:{sets:[1,2,3,4].map(()=>({w:'60',r:'5',d:true,eqW:'135',eqR:'5',tr:'5'}))}}};save();
+  const e2=entry(keyAt(1,2)),s=suggest(buildLift(e2,{noAlt:true}).find(x=>x.id==='bench'),e2);
+  if(!s||!(s.sets[0].w>135))throw new Error('main lift did not progress');
+  state.settings.altPref={};save();eq(buildLift(entry(keyAt(0,2))).find(x=>x.id.startsWith('bench')).id,'bench__dbbench','logged day keeps the version logged');
+  return 'Week 2 bench target '+s.sets[0].w;
+});
+t('Turning Jump High on mid-plan leaves earlier days unchanged',()=>{
+  state=defaults();startProgram({program:'hybrid',startDate:'2026-11-02'});
+  const past=keyAt(2,0);state.logs[past]={status:'done',ex:{squat:{sets:[{w:'185',r:'5',d:true}]}}};
+  setJump(true);rebuildPlan();
+  const ids=k=>buildLift(entry(k)).map(x=>x.id);
+  if(ids(past).some(i=>i.startsWith('j_')))throw new Error('past day got jump work');
+  const fut=CAL.findIndex((w,i)=>keyAt(i,0)>fmtKey(new Date()));
+  if(fut>=0&&!ids(keyAt(fut,0)).some(i=>i.startsWith('j_')))throw new Error('future day has no jump work');
+  setJump(false);rebuildPlan();
+  if(fut>=0&&ids(keyAt(fut,0)).some(i=>i.startsWith('j_')))throw new Error('still on after turning off');
+});
+t('Hybrid = Trainer plan: same session types every week',()=>{
+  state=defaults();state.program='hybrid';state.legacy='trainer';state.settings.startDate=TRAINER_START;normalize(state);rebuildPlan();
+  for(let n=1;n<=15;n++)eq(CAL[n-1].days.map(d=>d.t),HYBRID_PLAN[n-1].days.map(d=>d.t),'week '+n);
+  eq(fmtKey(START),'2026-10-26');
+});
+t('Backup detection',()=>{
+  eq(detectBackup({logs:{},settings:{equip:{}},inserts:[]}),'trainer');
+  eq(detectBackup({logs:{'2026-11-09':{type:'LOWER'}},settings:{rw:{}}}),'hyrox1');
+  eq(detectBackup({logs:{},settings:{startDate:'2026-11-02',rw:{}},v2:true}),'hyrox2');
+  eq(detectBackup({app:'summit',logs:{}}),'summit');
+});
+t('Trainer backup keeps its calendar',()=>{
+  const s=parseState(convertBackup({v:3,logs:{'2026-11-02':{status:'done',ex:{squat:{sets:[{w:'185',r:'5',d:true}]}}}},settings:{units:'mi'}}));
+  eq(s.program,'hybrid');eq(s.settings.startDate,TRAINER_START);state=s;rebuildPlan();
+  eq(entry('2026-11-02').type,'LEGS');eq(entry('2026-11-02').week.n,2);
+});
+t('HYROX 2.0 backup keeps start, race date and set RPE',()=>{
+  const s=parseState(convertBackup({v2:true,deloads:[8],logs:{'2026-11-10':{ex:{boxsq:{sets:[{w:'155',r:'6',d:true,e:8}]}}}},settings:{startDate:'2026-11-10',weekStart:'date',startWeek:1,raceDate:'2027-02-20',rw:{push:150},dbStep:5}}));
+  eq(s.program,'hyrox');eq(s.deloadOverride,{'8':true});eq(s.logs['2026-11-10'].ex.boxsq.sets[0].rpe,'8');
+  state=s;rebuildPlan();eq(entry('2026-11-10').type,'LOWER');if(!RACE)throw new Error('race not placed');
+});
+t('Run-only day: session length options are plan − 10 and − 20',()=>{
+  state=defaults();startProgram({program:'hybrid',startDate:'2027-01-04'});
+  const e=entry(keyAt(1,1));eq(e.type,'Z2');eq(durOptions(e).map(o=>o.m),[45,35,25]);
+});
+t('Treadmill flag: older runs default to outdoor; Zone 2 pace uses one surface',()=>{
+  state=parseState({app:'summit',program:'hybrid',settings:{startDate:'2027-01-04'},logs:{}});startProgram({program:'hybrid',startDate:'2027-01-04'});
+  const z=[];for(let w=0;w<CAL.length&&z.length<8;w++)for(let d=0;d<7&&z.length<8;d++){const k=keyAt(w,d);if(entry(k).type==='Z2')z.push(k)}
+  z.forEach((k,i)=>{state.logs[k]={run:{dur:'45:00',dist:String(4+(i>=4?0.5:0)),tm:i>=4?true:'yes'}}});
+  state=parseState(JSON.parse(JSON.stringify(state)));
+  eq(state.logs[z[0]].run.tm,undefined);eq(state.logs[z[5]].run.tm,true);
+  const r=z2PaceRuns();eq(r.tm,true);eq(r.runs.length,4);eq(r.other,4);
+  state.logs[z[7]].run.tm=false;delete state.logs[z[6]].run.tm;
+  const r2=z2PaceRuns();eq(r2.tm,false);eq(r2.runs.length,6);
+});
+/* ---------- v1.2 running progression ---------- */
+const relStart=weeksAgo=>fmtKey(addDays(new Date(),-7*weeksAgo-7));   // plan started about this many weeks ago
+const logRun=(k,o,st)=>{state.logs[k]=Object.assign(state.logs[k]||{},{run:o,status:st||'done'});save()};
+const runDays=(wi)=>[0,1,2,3,4,5,6].map(di=>entry(keyAt(wi,di))).filter(e=>TYPES[e.type].kind==='run');
+t('Hybrid running builds through each block (intervals, tempo, long run, Zone 2)',()=>{
+  state=defaults();startProgram({program:'hybrid',startDate:'2030-01-07'});state.extra=8;rebuildPlan();
+  const b=(n,t)=>{const wi=CAL.findIndex(w=>w.n===n);const e=runDays(wi).find(e=>e.type===t);return runBase(e)};
+  eq([b(3,'QA').k,b(3,'QA').w],[4,3]);eq([b(7,'QA').k,b(7,'QA').w],[5,3]);eq([b(13,'QA').k,b(13,'QA').w],[4,4]);
+  eq(b(2,'QB').min,15);eq(b(8,'QB').min,20);eq(b(10,'QB').min,25);eq([b(14,'QB').reps,b(14,'QB').min],[3,8]);
+  eq(b(4,'LONG').min,50);eq(b(9,'LONG').min,60);eq(b(18,'LONG').min,65);eq(b(22,'LONG').min,70);
+  eq(b(2,'Z2').min,45);eq(b(10,'Z2').min,55);eq(b(14,'Z2').min,55);
+  return 'Intervals 4×3 → 5×3 → 4×4 → 5×4; tempo 15 → 20 → 25 → 3×8; long run 50 → 60 → 65 → 70';
+});
+t('Single run never more than 10% past the longest run of the last 30 days',()=>{
+  state=defaults();startProgram({program:'run',startDate:relStart(6),runLevel:'reg'});
+  const today=fmtKey(new Date());
+  for(let wi=0;wi<CAL.length;wi++)runDays(wi).forEach(e=>{if(e.key<today)logRun(e.key,{dur:'30',rpe:'4'})});   // every run so far was only 30 min
+  let checked=0;
+  for(let wi=0;wi<CAL.length;wi++)runDays(wi).forEach(e=>{if(e.key<today||e.key>fmtKey(addDays(new Date(),6)))return;
+    const L=longestBefore(e.key),m=buildRun(e,{full:true}).mins;if(['Z2','EASY','LONG'].includes(e.type)){checked++;if(m>Math.floor(L.mins*1.1))throw new Error(`${e.key} ${e.type} ${m} min vs longest ${L.mins}`)}});
+  return `${checked} easy runs in the next week checked`;
+});
+t('A hard-feeling run is repeated before stepping up',()=>{
+  state=defaults();startProgram({program:'hybrid',startDate:'2030-01-07'});
+  const z=[];for(let wi=0;wi<CAL.length&&z.length<6;wi++)runDays(wi).forEach(e=>{if(e.type==='Z2')z.push(e)});
+  const i=z.findIndex((e,j)=>j>0&&runBase(e).min>runBase(z[j-1]).min);if(i<1)throw new Error('no step-up week found');
+  const prev=z[i-1];
+  for(let wi=0;wi<CAL.length;wi++)runDays(wi).forEach(e=>{if(e.key<z[i].key)logRun(e.key,{dur:String(runBase(e).min||30),rpe:'4'})});
+  logRun(prev.key,{dur:String(runBase(prev).min),rpe:'7'});
+  const g=runGuard(entry(z[i].key));eq(g.size.min<=runBase(prev).min,true,'held');if(!g.notes.some(n=>n.k==='hold'))throw new Error('no hold note');
+  logRun(prev.key,{dur:String(runBase(prev).min),rpe:'4'});
+  const g2=runGuard(entry(z[i].key));if(g2.notes.some(n=>n.k==='hold'))throw new Error('held at RPE 4');
+  return `Zone 2 held at ${g.size.min} min after RPE 7; steps up after RPE 4`;
+});
+t('Weekly running stays within 30% of the 3-week average (or a few minutes of it)',()=>{
+  state=defaults();startProgram({program:'run',startDate:relStart(4),runLevel:'exp'});
+  const today=fmtKey(new Date()),ci=locate(today).wi;
+  for(let wi=0;wi<ci;wi++)runDays(wi).forEach(e=>{logRun(e.key,{dur:'25',rpe:'4'})});   // logged much less than planned
+  const w=weekTrim(ci);if(w.chronic==null)return 'not enough weeks logged';
+  let tot=0;runDays(ci).forEach(e=>{const d=parseDur((e.log.run||{}).dur);tot+=d!=null?d:(e.key<today?0:buildRun(e,{full:true}).mins)});
+  const easyLeft=runDays(ci).filter(e=>e.key>=today&&['Z2','EASY','LONG'].includes(e.type)&&buildRun(e,{full:true}).mins>20).length;
+  if(tot>w.allowed+3&&easyLeft)throw new Error(`week ${tot} min vs allowed ${w.allowed}`);
+  return `chronic ${Math.round(w.chronic)} min, allowed ${w.allowed}, planned ${tot}`;
+});
+t('Pace targets from a 5K test; small step only after 4 weeks of on-target quality runs',()=>{
+  state=defaults();state.settings.units='mi';startProgram({program:'run',startDate:'2030-01-07',runLevel:'reg'});
+  const tw=CAL.findIndex(w=>w.n===6),te=runDays(tw).find(e=>e.type==='TEST5K');
+  logRun(te.key,{dur:'25:00',dist:'3.10686',rpe:'9'});
+  const p=paceTargets(paceBasis(te.key).t5);eq(fmtPace(p.I[0])+'–'+fmtPace(p.I[1]),'8:01–8:07');
+  const later=fmtKey(addDays(pk(te.key),29)),q=[];
+  for(let wi=tw+1;wi<CAL.length&&q.length<4;wi++)runDays(wi).forEach(e=>{if(e.key<=later&&(e.type==='QA'||e.type==='QB'))q.push(e)});
+  q.forEach(e=>logRun(e.key,{dur:'40',rpe:'9.5'}));
+  eq(paceBasis(later).steps,0,'no step when quality runs felt too hard');
+  q.forEach(e=>logRun(e.key,{dur:'40',rpe:'7'}));
+  const pb=paceBasis(later);eq(pb.steps,1);
+  return `5K 25:00 → intervals 8:01–8:07 /mi; after 4 good weeks the 5K basis is ${fmtDur(pb.t5)}`;
+});
+t('HYROX and Lift Heavy runs are unchanged by the v1.2 checks',()=>{
+  for(const p of ['hyrox','lift']){state=defaults();startProgram({program:p,startDate:'2030-01-07'});
+    for(let wi=0;wi<4;wi++)runDays(wi).forEach(e=>{if(runGuard(e)!==null)throw new Error(p+' '+e.type)})}
+});
+/* ---------- v1.3 scores ---------- */
+t('IPF GL and Daniels–Gilbert formulas match published examples',()=>{
+  eq(Math.round(ipfGL(700,90,'M')*100)/100,93.06,'GL: 90 kg man, 700 kg raw total');
+  eq(Math.round(dgScore(20,5000)*10)/10,49.8,'20:00 5K');eq(Math.round(dgScore(25,5000)*10)/10,38.3,'25:00 5K');
+  eq(Math.round(dgTime(dgScore(52.5,10000),10000)*100)/100,52.5,'inverse');
+  return 'GL 93.06 · 20:00 5K = 49.8 · 25:00 5K = 38.3';
+});
+t('Percentiles: in order, and the 50th matches the source medians',()=>{
+  for(const sx of ['M','F'])for(const a of [16,25,37,48,63,75]){
+    const g=[30,60,90].map(q=>glAt(q,sx,a));if(!(g[0]<g[1]&&g[1]<g[2]))throw new Error('GL order '+sx+a);
+    for(const d of ['5K','10K','Half','Marathon']){const r=[30,60,90].map(q=>runTimeAt(d,q,sx,a));if(!(r[0]>r[1]&&r[1]>r[2]))throw new Error(d+' order '+sx+a)}
+    const h=[30,60,90].map(q=>tAtShare(hxPts(sx,a),100-q));if(!(h[0]>h[1]&&h[1]>h[2]))throw new Error('HYROX order '+sx+a);
+  }
+  for(const sx of ['M','F'])for(const a of [20,37,60])for(const bw of [130,180,240]){const g=[30,60,90].map(q=>allLiftersGL(q,sx,a,bw));
+    if(!(g[0]<g[1]&&g[1]<g[2]))throw new Error('all-lifters order');if(!(allLiftersGL(50,sx,a,bw)<glAt(50,sx,a)))throw new Error('all-lifters median should sit below meet lifters')}
+  eq(Math.round(allLiftersPct(allLiftersGL(70,'M',37,185),'M',37,185)),70,'all-lifters round trip');
+  eq(Math.round(tAtShare(hxPts('M',37),50)*100)/100,87.55,'HYROX men 35–39 median');
+  eq(Math.round(runPctOf('5K',runTimeAt('5K',72,'F',41),'F',41)),72,'run percentile round trip');
+  eq(Math.round(glPctOf(glAt(40,'M',33),'M',33)),40,'GL percentile round trip');
+});
+t('Strength Score: RDL counts as a deadlift equivalent (× 1.35, range 1.25–1.43)',()=>{
+  state=defaults();startProgram({program:'hybrid',startDate:relStart(4)});state.settings.sex='M';state.settings.dob='1990-06-01';
+  const k=fmtKey(addDays(new Date(),-3));state.body=[{date:k,bw:180,waist:null}];
+  state.logs[k]={ex:{squat:{sets:[{w:'275',r:'5',d:true}]},bench:{sets:[{w:'200',r:'5',d:true}]},rdl:{sets:[{w:'225',r:'8',d:true}]}}};save();
+  const r=strengthAt(fmtKey(new Date()));eq(Math.round(r.dl.v),Math.round(225*(1+8/30)*1.35));if(!(r.lo<r.gl&&r.gl<r.hi))throw new Error('range');
+  state.settings.dlKnown=400;save();const r2=strengthAt(fmtKey(new Date()));if(!r2.conv.own)throw new Error('known deadlift not used');
+  return `GL ${r.gl.toFixed(1)} (${r.lo.toFixed(1)}–${r.hi.toFixed(1)}); with a known 400 lb deadlift ${r2.gl.toFixed(1)}`;
+});
+t('HYROX prediction adds runs, stations and Roxzone',()=>{
+  state=defaults();startProgram({program:'hyrox',startDate:relStart(4)});state.settings.sex='F';state.settings.dob='1992-03-03';state.settings.best5k='26:00';save();
+  const P=hyroxPredict();eq(Math.round((P.runs+P.stations+P.rox)*100),Math.round(P.total*100));
+  eq(Math.round(P.rox*100),725,'women Roxzone');return `predicted ${fmtDur(P.total)}`;
+});
+fetch('sw.js').then(r=>r.text()).then(txt=>{const m=txt.match(/CACHE_VERSION = 'summit-v([^']+)'/);R.push({ok:!!m&&m[1]===APP_VERSION,name:'sw.js CACHE_VERSION = summit-v'+APP_VERSION,d:m?m[1]:'not found'});show()}).catch(()=>show());
+function show(){
+  const bad=R.filter(r=>!r.ok);
+  document.getElementById('sum').textContent=`${R.length-bad.length} of ${R.length} passed`;
+  document.getElementById('out').innerHTML=R.map(r=>`<div class="t ${r.ok?'pass':'fail'}"><b>${r.ok?'PASS':'FAIL'}</b> ${esc(r.name)}${r.d?`<div class="d">${esc(r.d)}</div>`:''}</div>`).join('');
+}
+show();
+</script>
+</body>
+</html>
